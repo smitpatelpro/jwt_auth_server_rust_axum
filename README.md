@@ -125,11 +125,13 @@ Response (200 OK):
 
 ## Configuration
 
-| Environment Variable         | Description                        | Default    |
-|------------------------------|------------------------------------|------------|
-| `DATABASE_URL`               | PostgreSQL connection string       | *(required)* |
-| `JWT_SECRET_KEY`             | Secret key for JWT signing         | *(required)* |
-| `JWT_TOKEN_EXPIRY_MINUTES`   | JWT token lifetime in minutes      | `24`       |
+| Environment Variable         | Description                        | Default        |
+|------------------------------|------------------------------------|----------------|
+| `DATABASE_URL`               | PostgreSQL connection string       | *(required)*   |
+| `JWT_SECRET_KEY`             | Secret key for JWT signing         | *(required)*   |
+| `JWT_TOKEN_EXPIRY_MINUTES`   | JWT token lifetime in minutes      | `24`           |
+| `SERVER_HOST`                | Host address to bind to            | `127.0.0.1`    |
+| `SERVER_PORT`                | Port to listen on                  | `3000`         |
 
 ## Logging
 

@@ -41,10 +41,17 @@ async fn main() {
         .with_state(pool)
         .layer(TraceLayer::new_for_http());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
+    let host = std::env::var("SERVER_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port = std::env::var("SERVER_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3000);
+    let addr = format!("{}:{}", host, port);
+
+    let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap();
-    println!("🚀 Server running on http://127.0.0.1:3000");
+    println!("🚀 Server running on http://{}", addr);
 
     axum::serve(listener, app).await.unwrap();
 }
