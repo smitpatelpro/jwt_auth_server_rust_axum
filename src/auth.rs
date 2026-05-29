@@ -5,7 +5,31 @@ use axum::{
 use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use std::sync::LazyLock;
 use tracing::debug;
+
+/// Pre-loaded JWT configuration — read once at startup.
+pub static JWT_CONFIG: LazyLock<JwtConfig> = LazyLock::new(JwtConfig::from_env);
+
+#[derive(Clone)]
+pub struct JwtConfig {
+    pub secret: Vec<u8>,
+    pub validation: Validation,
+}
+
+impl JwtConfig {
+    pub fn from_env() -> Self {
+        let secret = std::env::var("JWT_SECRET_KEY")
+            .expect("JWT_SECRET_KEY must be set");
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.validate_exp = true;
+        validation.leeway = 60;
+        Self {
+            secret: secret.into_bytes(),
+            validation,
+        }
+    }
+}
 
 pub trait GetPool {
     fn pool(&self) -> &PgPool;
@@ -34,7 +58,7 @@ where
 {
     type Rejection = (StatusCode, &'static str);
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let auth_header = parts
             .headers
             .get(axum::http::header::AUTHORIZATION)
@@ -47,17 +71,12 @@ where
 
         let token_str = &auth_header[7..];
 
-        let secret_key = std::env::var("JWT_SECRET_KEY")
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "JWT secret key not configured"))?;
-
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.validate_exp = true;
-        validation.leeway = 60;
+        let config = &*JWT_CONFIG;
 
         let token_data = decode::<Claims>(
             token_str,
-            &DecodingKey::from_secret(secret_key.as_ref()),
-            &validation,
+            &DecodingKey::from_secret(&config.secret),
+            &config.validation,
         )
         .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token"))?;
 
@@ -65,7 +84,7 @@ where
         debug!("JWT decoded. User ID: {}", user_id);
 
         // Verify the user still exists in the database
-        let pool = state.pool();
+        let pool = _state.pool();
         let exists: Option<bool> = sqlx::query_scalar(
             r#"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)"#,
         )
