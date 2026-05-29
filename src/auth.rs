@@ -4,8 +4,18 @@ use axum::{
 };
 use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use tracing::debug;
-use uuid::Uuid;
+
+pub trait GetPool {
+    fn pool(&self) -> &PgPool;
+}
+
+impl GetPool for PgPool {
+    fn pool(&self) -> &PgPool {
+        self
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claims {
@@ -13,13 +23,18 @@ pub struct Claims {
     pub exp: usize,
 }
 
-impl<S> FromRequestParts<S> for Claims
+#[derive(Debug, Clone)]
+pub struct AuthenticatedUser {
+    pub user_id: uuid::Uuid,
+}
+
+impl<S> FromRequestParts<S> for AuthenticatedUser
 where
-    S: Send + Sync,
+    S: GetPool + Send + Sync,
 {
     type Rejection = (StatusCode, &'static str);
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let auth_header = parts
             .headers
             .get(axum::http::header::AUTHORIZATION)
@@ -30,7 +45,7 @@ where
             return Err((StatusCode::UNAUTHORIZED, "Invalid token format"));
         }
 
-        let token = &auth_header[7..];
+        let token_str = &auth_header[7..];
 
         let secret_key = std::env::var("JWT_SECRET_KEY")
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "JWT secret key not configured"))?;
@@ -40,25 +55,37 @@ where
         validation.leeway = 60;
 
         let token_data = decode::<Claims>(
-            token,
+            token_str,
             &DecodingKey::from_secret(secret_key.as_ref()),
             &validation,
         )
         .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid or expired token"))?;
 
-        debug!("Successfully authenticated user. Claims: {:?}", token_data.claims);
+        let user_id = token_data.claims.sub;
+        debug!("JWT decoded. User ID: {}", user_id);
 
-        const ADMIN_ID: Uuid = uuid::uuid!("a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d");
+        // Verify the user still exists in the database
+        let pool = state.pool();
+        let exists: Option<bool> = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)"#,
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Database error during authentication",
+            )
+        })?;
 
-        match token_data.claims.sub {
-            ADMIN_ID => {
-                tracing::info!("Admin access granted.");
-                Ok(token_data.claims)
-            }
-            _ => {
-                tracing::warn!("Access denied: User is not an admin.");
-                Err((StatusCode::FORBIDDEN, "Access denied: Admin privileges required"))
-            }
+        if !exists.unwrap_or(false) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "User no longer exists",
+            ));
         }
+
+        Ok(AuthenticatedUser { user_id })
     }
 }

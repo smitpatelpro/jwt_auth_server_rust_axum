@@ -1,5 +1,5 @@
 mod auth;
-use auth::Claims;
+use auth::{AuthenticatedUser, Claims};
 use sqlx;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -53,6 +53,20 @@ struct RegisterUser {
         message = "Password must be between 8 and 64 characters long"
     ))]
     password: String,
+}
+
+#[derive(Deserialize, Validate)]
+struct LoginUser {
+    #[validate(email(message = "Invalid email format"))]
+    email: String,
+
+    password: String,
+}
+
+#[derive(Serialize)]
+struct LoginResponse {
+    token: String,
+    user_id: uuid::Uuid,
 }
 
 // Custom Extractor for handling JSON validation in Axum 0.8
@@ -126,6 +140,7 @@ async fn main() {
         .route("/", get(root_handler))
         .route("/protected", get(protected_handler))
         .route("/register", post(register_user))
+        .route("/login", post(login_user))
         .with_state(pool)
         .layer(TraceLayer::new_for_http());
 
@@ -143,8 +158,14 @@ async fn root_handler() -> Json<Message> {
     })
 }
 
-async fn protected_handler(claims: Claims) -> Json<Claims> {
-    Json(claims)
+async fn protected_handler(user: AuthenticatedUser) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "user_id": user.user_id.to_string(),
+            "message": "You have access to the protected route."
+        })),
+    )
 }
 
 async fn register_user(
@@ -212,6 +233,105 @@ async fn register_user(
             email: user.email,
             created_at: user.created_at.unwrap_or_else(Utc::now),
             updated_at: user.updated_at.unwrap_or_else(Utc::now),
+        }),
+    )
+        .into_response()
+}
+
+async fn login_user(
+    State(pool): State<PgPool>,
+    ValidatedJson(input): ValidatedJson<LoginUser>,
+) -> impl IntoResponse {
+    // Look up user by email
+    let user: Option<User> = match sqlx::query_as!(
+        User,
+        r#"SELECT id, email, password_hash, created_at, updated_at FROM users WHERE email = $1"#,
+        input.email,
+    )
+    .fetch_optional(&pool)
+    .await
+    {
+        Ok(u) => u,
+        Err(err) => {
+            eprintln!("Database error: {}", err);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Message {
+                    message: "Database error".to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let user = match user {
+        Some(u) => u,
+        None => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(Message {
+                    message: "Invalid email or password".to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    // Verify password
+    if !bcrypt::verify(&input.password, &user.password_hash).unwrap_or(true) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(Message {
+                message: "Invalid email or password".to_string(),
+            }),
+        )
+            .into_response();
+    }
+
+    // Generate JWT token
+    let secret_key = match std::env::var("JWT_SECRET_KEY") {
+        Ok(key) => key,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Message {
+                    message: "JWT secret key not configured".to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let claims = Claims {
+        sub: user.id,
+        exp: chrono::Utc::now()
+            .checked_add_signed(chrono::Duration::hours(24))
+            .unwrap_or_else(Utc::now)
+            .timestamp() as usize,
+    };
+
+    let token = match jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret_key.as_ref()),
+    ) {
+        Ok(t) => t,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Message {
+                    message: "Failed to generate token".to_string(),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    (
+        StatusCode::OK,
+        Json(LoginResponse {
+            token,
+            user_id: user.id,
         }),
     )
         .into_response()
