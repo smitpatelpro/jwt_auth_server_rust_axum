@@ -98,7 +98,7 @@ pub async fn login_user(
         }
     };
 
-    if !bcrypt::verify(&input.password, &user.password_hash).unwrap_or(true) {
+    if !bcrypt::verify(&input.password, &user.password_hash).unwrap_or(false) {
         return unauthorized_response();
     }
 
